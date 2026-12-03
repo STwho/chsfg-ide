@@ -1,13 +1,29 @@
 import './styles.css';
 import { basicSetup } from 'codemirror';
-import { EditorView, keymap } from '@codemirror/view';
-import { Compartment, EditorState, Prec } from '@codemirror/state';
+import {
+  Decoration,
+  EditorView,
+  GutterMarker,
+  gutter,
+  keymap,
+  type DecorationSet,
+} from '@codemirror/view';
+import {
+  Compartment,
+  EditorState,
+  Prec,
+  RangeSet,
+  RangeSetBuilder,
+  StateEffect,
+  StateField,
+} from '@codemirror/state';
 import { python } from '@codemirror/lang-python';
 import { json } from '@codemirror/lang-json';
 import { oneDark } from '@codemirror/theme-one-dark';
 import {
   createZipBlob,
   loadWorkspaceState,
+  resetWorkspaceFiles,
   saveCustomPackages,
   saveFiles,
   saveSettings,
@@ -16,6 +32,8 @@ import {
   type WorkspaceState,
 } from './storage';
 import type {
+  DebugPausedState,
+  DebugVariable,
   InstalledPackageInfo,
   RuntimeStatus,
   WorkerInboundMessage,
@@ -31,6 +49,7 @@ const coiBadge = document.getElementById('coi-badge') as HTMLSpanElement;
 const pythonVersionLabel = document.getElementById('python-version-label') as HTMLSpanElement;
 
 const btnRun = document.getElementById('btn-run') as HTMLButtonElement;
+const btnDebug = document.getElementById('btn-debug') as HTMLButtonElement;
 const btnStop = document.getElementById('btn-stop') as HTMLButtonElement;
 const btnPackages = document.getElementById('btn-packages') as HTMLButtonElement;
 const packagesCountBadge = document.getElementById('packages-count-badge') as HTMLSpanElement;
@@ -48,6 +67,7 @@ const paneResizer = document.getElementById('pane-resizer') as HTMLDivElement;
 const fileTabsEl = document.getElementById('file-tabs') as HTMLDivElement;
 const btnRenameFile = document.getElementById('btn-rename-file') as HTMLButtonElement;
 const btnNewFile = document.getElementById('btn-new-file') as HTMLButtonElement;
+const btnResetWorkspace = document.getElementById('btn-reset-workspace') as HTMLButtonElement;
 const editorContainer = document.getElementById('editor-container') as HTMLDivElement;
 
 const tabConsole = document.getElementById('tab-console') as HTMLButtonElement;
@@ -65,6 +85,17 @@ const consoleInputField = document.getElementById('console-input-field') as HTML
 const plotsPanel = document.getElementById('plots-panel') as HTMLDivElement;
 const plotsEmpty = document.getElementById('plots-empty') as HTMLDivElement;
 const plotsGallery = document.getElementById('plots-gallery') as HTMLDivElement;
+
+// Debugger UI elements
+const debugInspector = document.getElementById('debug-inspector') as HTMLDivElement;
+const btnStepOver = document.getElementById('btn-step-over') as HTMLButtonElement;
+const btnStepInto = document.getElementById('btn-step-into') as HTMLButtonElement;
+const btnStepOut = document.getElementById('btn-step-out') as HTMLButtonElement;
+const btnContinue = document.getElementById('btn-continue') as HTMLButtonElement;
+const btnCloseDebug = document.getElementById('btn-close-debug') as HTMLButtonElement;
+const debugLocation = document.getElementById('debug-location') as HTMLSpanElement;
+const debugVariablesBody = document.getElementById('debug-variables-body') as HTMLTableSectionElement;
+const debugStackList = document.getElementById('debug-stack-list') as HTMLDivElement;
 
 // Package Manager modal elements
 const packagesModal = document.getElementById('packages-modal') as HTMLDivElement;
@@ -88,24 +119,39 @@ const btnCloseFileModal = document.getElementById('btn-close-file-modal') as HTM
 const btnCancelFileModal = document.getElementById('btn-cancel-file-modal') as HTMLButtonElement;
 const btnSubmitFileModal = document.getElementById('btn-submit-file-modal') as HTMLButtonElement;
 
+// Reset modal elements
+const resetModal = document.getElementById('reset-modal') as HTMLDivElement;
+const btnCloseResetModal = document.getElementById('btn-close-reset-modal') as HTMLButtonElement;
+const btnCancelResetModal = document.getElementById('btn-cancel-reset-modal') as HTMLButtonElement;
+const btnConfirmResetModal = document.getElementById('btn-confirm-reset-modal') as HTMLButtonElement;
+
 // Runtime & UI state
 let worker: Worker | null = null;
 let runtimeReady = false;
 let isRunning = false;
+let isDebugPaused = false;
+let debugInspectorOpen = false;
 let isPackageOpRunning = false;
 let plotCount = 0;
 let installedPackages: InstalledPackageInfo[] = [];
 let fileModalMode: { mode: 'create' } | { mode: 'rename'; targetName: string } | null = null;
 let suppressEditorChange = false;
+const breakpointsByFile = new Map<string, Set<number>>();
 
 // SharedArrayBuffers when Cross-Origin Isolated
 const INPUT_BUFFER_BYTES = 65536;
+const BREAKPOINTS_BUFFER_BYTES = 16384;
 const coiSupported = Boolean(window.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined');
 const interruptSab = coiSupported ? new SharedArrayBuffer(1) : undefined;
 const interruptView = interruptSab ? new Uint8Array(interruptSab) : null;
 const inputSab = coiSupported ? new SharedArrayBuffer(8 + INPUT_BUFFER_BYTES) : undefined;
 const inputMeta = inputSab ? new Int32Array(inputSab, 0, 2) : null;
 const inputData = inputSab ? new Uint8Array(inputSab, 8) : null;
+const debugSab = coiSupported ? new SharedArrayBuffer(16) : undefined;
+const debugMeta = debugSab ? new Int32Array(debugSab, 0, 4) : null;
+const breakpointsSab = coiSupported ? new SharedArrayBuffer(4 + BREAKPOINTS_BUFFER_BYTES) : undefined;
+const bpMeta = breakpointsSab ? new Int32Array(breakpointsSab, 0, 1) : null;
+const bpData = breakpointsSab ? new Uint8Array(breakpointsSab, 4) : null;
 
 // CodeMirror 6 setup
 const lightTheme = EditorView.theme(
@@ -132,6 +178,108 @@ const lightTheme = EditorView.theme(
 const themeCompartment = new Compartment();
 const languageCompartment = new Compartment();
 
+class BreakpointMarker extends GutterMarker {
+  toDOM(): HTMLElement {
+    const dot = document.createElement('span');
+    dot.className = 'cm-breakpoint-dot';
+    dot.title = 'Toggle breakpoint';
+    return dot;
+  }
+}
+
+const breakpointMarker = new BreakpointMarker();
+const setBreakpointsEffect = StateEffect.define<Set<number>>();
+const breakpointField = StateField.define<RangeSet<GutterMarker>>({
+  create() {
+    return RangeSet.empty;
+  },
+  update(markers, tr) {
+    for (const effect of tr.effects) {
+      if (effect.is(setBreakpointsEffect)) {
+        const builder = new RangeSetBuilder<GutterMarker>();
+        const sorted = Array.from(effect.value).sort((a, b) => a - b);
+        for (const lineNo of sorted) {
+          if (lineNo >= 1 && lineNo <= tr.state.doc.lines) {
+            const line = tr.state.doc.line(lineNo);
+            builder.add(line.from, line.from, breakpointMarker);
+          }
+        }
+        return builder.finish();
+      }
+    }
+    return markers.map(tr.changes);
+  },
+});
+
+const setDebugLineEffect = StateEffect.define<number | null>();
+const debugActiveLineDeco = Decoration.line({ class: 'cm-debug-active-line' });
+const debugLineField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none;
+  },
+  update(decos, tr) {
+    for (const effect of tr.effects) {
+      if (effect.is(setDebugLineEffect)) {
+        if (effect.value === null || effect.value < 1 || effect.value > tr.state.doc.lines) {
+          return Decoration.none;
+        }
+        const line = tr.state.doc.line(effect.value);
+        return Decoration.set([debugActiveLineDeco.range(line.from)]);
+      }
+    }
+    return decos.map(tr.changes);
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+function syncBreakpointsToSab(): void {
+  if (!bpMeta || !bpData) return;
+  const obj: Record<string, number[]> = {};
+  for (const [filename, lines] of breakpointsByFile.entries()) {
+    if (lines.size > 0) {
+      obj[filename] = Array.from(lines).sort((a, b) => a - b);
+    }
+  }
+  const encoded = new TextEncoder().encode(JSON.stringify(obj));
+  const writeLen = Math.min(encoded.length, bpData.length);
+  bpData.set(encoded.subarray(0, writeLen));
+  Atomics.store(bpMeta, 0, writeLen);
+}
+
+function toggleBreakpoint(filename: string, lineNo: number): void {
+  if (!filename.toLowerCase().endsWith('.py')) return;
+  let lines = breakpointsByFile.get(filename);
+  if (!lines) {
+    lines = new Set<number>();
+    breakpointsByFile.set(filename, lines);
+  }
+  if (lines.has(lineNo)) {
+    lines.delete(lineNo);
+  } else {
+    lines.add(lineNo);
+  }
+  syncBreakpointsToSab();
+  if (filename === state.activeFile) {
+    editorView.dispatch({
+      effects: setBreakpointsEffect.of(new Set(lines)),
+    });
+  }
+}
+
+const breakpointGutter = gutter({
+  class: 'cm-breakpoint-gutter',
+  markers: (view) => view.state.field(breakpointField),
+  initialSpacer: () => breakpointMarker,
+  domEventHandlers: {
+    mousedown(view, line) {
+      if (!state.activeFile.toLowerCase().endsWith('.py')) return false;
+      const lineNo = view.state.doc.lineAt(line.from).number;
+      toggleBreakpoint(state.activeFile, lineNo);
+      return true;
+    },
+  },
+});
+
 function languageExtensionFor(filename: string) {
   const lower = filename.toLowerCase();
   if (lower.endsWith('.py')) return python();
@@ -147,6 +295,9 @@ const editorView = new EditorView({
   state: EditorState.create({
     doc: getActiveFile().content,
     extensions: [
+      breakpointField,
+      breakpointGutter,
+      debugLineField,
       basicSetup,
       languageCompartment.of(languageExtensionFor(state.activeFile)),
       themeCompartment.of(state.settings.theme === 'dark' ? oneDark : lightTheme),
@@ -155,7 +306,7 @@ const editorView = new EditorView({
           {
             key: 'Mod-Enter',
             run: () => {
-              void runActiveScript();
+              void runActiveScript(false);
               return true;
             },
           },
@@ -209,6 +360,9 @@ function setRuntimeStatus(status: RuntimeStatus): void {
     case 'Running':
       statusPill.classList.add('status-running');
       break;
+    case 'Paused':
+      statusPill.classList.add('status-paused');
+      break;
     case 'Error':
       statusPill.classList.add('status-error');
       break;
@@ -218,7 +372,12 @@ function setRuntimeStatus(status: RuntimeStatus): void {
 
 function updateActionButtons(): void {
   btnRun.disabled = !runtimeReady || isRunning || isPackageOpRunning;
+  btnDebug.disabled = !runtimeReady || isRunning || isPackageOpRunning || !coiSupported;
   btnStop.disabled = !isRunning;
+  btnStepOver.disabled = !isDebugPaused;
+  btnStepInto.disabled = !isDebugPaused;
+  btnStepOut.disabled = !isDebugPaused;
+  btnContinue.disabled = !isDebugPaused;
   btnInstallPackage.disabled = !runtimeReady || isRunning || isPackageOpRunning;
   btnRefreshPackages.disabled = !runtimeReady || isRunning || isPackageOpRunning;
 }
@@ -238,6 +397,7 @@ function switchOutputTab(tab: 'console' | 'plots'): void {
   tabPlots.classList.toggle('active', showPlots);
   tabPlots.setAttribute('aria-selected', String(showPlots));
   consolePanel.classList.toggle('hidden', showPlots);
+  debugInspector.classList.toggle('hidden', showPlots || !debugInspectorOpen);
   plotsPanel.classList.toggle('hidden', !showPlots);
   btnClearConsole.classList.toggle('hidden', showPlots);
   btnClearPlots.classList.toggle('hidden', !showPlots);
@@ -348,7 +508,11 @@ function switchActiveFile(filename: string): void {
       to: editorView.state.doc.length,
       insert: target.content,
     },
-    effects: languageCompartment.reconfigure(languageExtensionFor(target.name)),
+    effects: [
+      languageCompartment.reconfigure(languageExtensionFor(target.name)),
+      setBreakpointsEffect.of(new Set(breakpointsByFile.get(target.name) ?? [])),
+      setDebugLineEffect.of(null),
+    ],
   });
   suppressEditorChange = false;
 
@@ -361,6 +525,8 @@ function deleteWorkspaceFile(filename: string): void {
   const idx = state.files.findIndex((f) => f.name === filename);
   if (idx === -1) return;
 
+  breakpointsByFile.delete(filename);
+  syncBreakpointsToSab();
   state.files.splice(idx, 1);
   if (state.activeFile === filename) {
     const nextFile = state.files[Math.max(0, idx - 1)];
@@ -372,7 +538,11 @@ function deleteWorkspaceFile(filename: string): void {
         to: editorView.state.doc.length,
         insert: nextFile.content,
       },
-      effects: languageCompartment.reconfigure(languageExtensionFor(nextFile.name)),
+      effects: [
+        languageCompartment.reconfigure(languageExtensionFor(nextFile.name)),
+        setBreakpointsEffect.of(new Set(breakpointsByFile.get(nextFile.name) ?? [])),
+        setDebugLineEffect.of(null),
+      ],
     });
     suppressEditorChange = false;
   }
@@ -429,6 +599,104 @@ function hideInputBar(): void {
   consoleInputField.value = '';
 }
 
+function setDebugHighlight(file: string, line: number | null): void {
+  if (line === null) {
+    editorView.dispatch({ effects: setDebugLineEffect.of(null) });
+    return;
+  }
+  if (file !== state.activeFile) {
+    switchActiveFile(file);
+  }
+  const safeLine = Math.max(1, Math.min(line, editorView.state.doc.lines));
+  const linePos = editorView.state.doc.line(safeLine).from;
+  editorView.dispatch({
+    effects: [
+      setDebugLineEffect.of(safeLine),
+      EditorView.scrollIntoView(linePos, { y: 'center' }),
+    ],
+  });
+}
+
+function renderVariableRows(vars: DebugVariable[], scopeLabel?: string): void {
+  if (scopeLabel) {
+    const scopeRow = document.createElement('tr');
+    scopeRow.className = 'debug-scope-row';
+    const td = document.createElement('td');
+    td.colSpan = 3;
+    td.textContent = scopeLabel;
+    scopeRow.appendChild(td);
+    debugVariablesBody.appendChild(scopeRow);
+  }
+
+  for (const v of vars) {
+    const tr = document.createElement('tr');
+    if (v.changed) tr.className = 'var-changed';
+
+    const tdName = document.createElement('td');
+    tdName.className = 'var-name';
+    tdName.textContent = v.name;
+
+    const tdType = document.createElement('td');
+    tdType.className = 'var-type';
+    tdType.textContent = v.type;
+
+    const tdVal = document.createElement('td');
+    tdVal.className = 'var-val';
+    tdVal.textContent = v.value;
+
+    tr.append(tdName, tdType, tdVal);
+    debugVariablesBody.appendChild(tr);
+  }
+}
+
+function renderDebugPausedState(paused: DebugPausedState): void {
+  debugInspectorOpen = true;
+  debugInspector.classList.remove('hidden');
+  switchOutputTab('console');
+  debugLocation.textContent = `${paused.file}:${paused.line}`;
+  setDebugHighlight(paused.file, paused.line);
+
+  debugVariablesBody.innerHTML = '';
+  const hasLocals = paused.locals.length > 0;
+  const hasGlobals = paused.globals.length > 0;
+  if (!hasLocals && !hasGlobals) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 3;
+    td.className = 'debug-empty-cell';
+    td.textContent = 'No variables defined yet.';
+    tr.appendChild(td);
+    debugVariablesBody.appendChild(tr);
+  } else {
+    if (hasLocals) {
+      renderVariableRows(paused.locals, 'Locals');
+    }
+    if (hasGlobals) {
+      renderVariableRows(paused.globals, hasLocals ? 'Globals' : undefined);
+    }
+  }
+
+  debugStackList.innerHTML = '';
+  paused.stack.forEach((frame, idx) => {
+    const item = document.createElement('div');
+    item.className = `debug-stack-item${idx === 0 ? ' active' : ''}`;
+    const fn = document.createElement('span');
+    fn.textContent = `${frame.func}()`;
+    const loc = document.createElement('span');
+    loc.textContent = `${frame.file}:${frame.line}`;
+    item.append(fn, loc);
+    debugStackList.appendChild(item);
+  });
+}
+
+function sendDebugCommand(cmd: 1 | 2 | 3 | 4 | 5): void {
+  if (!debugMeta || !isDebugPaused) return;
+  isDebugPaused = false;
+  updateActionButtons();
+  Atomics.store(debugMeta, 0, cmd);
+  Atomics.notify(debugMeta, 0, 1);
+}
+
 function spawnWorker(): void {
   if (worker) {
     worker.terminate();
@@ -437,8 +705,10 @@ function spawnWorker(): void {
 
   runtimeReady = false;
   isRunning = false;
+  isDebugPaused = false;
   isPackageOpRunning = false;
   hideInputBar();
+  setDebugHighlight(state.activeFile, null);
   setRuntimeStatus('Loading Python 3.14 runtime...');
 
   worker = new Worker(new URL('./py-worker.ts', import.meta.url), {
@@ -476,9 +746,24 @@ function spawnWorker(): void {
         consoleInputField.value = '';
         consoleInputField.focus();
         break;
+      case 'debug-paused':
+        isDebugPaused = true;
+        renderDebugPausedState(msg.state);
+        updateActionButtons();
+        break;
+      case 'debug-resumed':
+        isDebugPaused = false;
+        setDebugHighlight(state.activeFile, null);
+        updateActionButtons();
+        break;
       case 'run-complete':
         isRunning = false;
+        isDebugPaused = false;
         hideInputBar();
+        setDebugHighlight(state.activeFile, null);
+        if (debugInspectorOpen) {
+          debugLocation.textContent = msg.ok ? 'Finished' : 'Stopped';
+        }
         updateActionButtons();
         break;
       case 'package-op-result':
@@ -519,6 +804,7 @@ function spawnWorker(): void {
   });
 
   const baseUrl = new URL('./', window.location.href).href;
+  syncBreakpointsToSab();
   postToWorker({
     type: 'init',
     baseUrl,
@@ -528,10 +814,12 @@ function spawnWorker(): void {
       : [],
     interruptSab,
     inputSab,
+    debugSab,
+    breakpointsSab,
   });
 }
 
-async function runActiveScript(): Promise<void> {
+async function runActiveScript(debug = false): Promise<void> {
   if (!runtimeReady || isRunning || isPackageOpRunning) return;
 
   let targetFile = getActiveFile();
@@ -547,8 +835,16 @@ async function runActiveScript(): Promise<void> {
     appendConsole('system', `Running ${targetFile.name}...\n`);
   }
 
+  if (debug) {
+    debugInspectorOpen = true;
+    debugInspector.classList.remove('hidden');
+    debugLocation.textContent = 'Starting...';
+    syncBreakpointsToSab();
+  }
+
   switchOutputTab('console');
   isRunning = true;
+  isDebugPaused = false;
   updateActionButtons();
 
   postToWorker({
@@ -556,6 +852,7 @@ async function runActiveScript(): Promise<void> {
     activeFile: targetFile.name,
     code: targetFile.content,
     files: state.files.map((f) => ({ name: f.name, content: f.content })),
+    debug,
   });
 }
 
@@ -564,6 +861,9 @@ function stopExecution(): void {
 
   if (coiSupported && interruptView) {
     Atomics.store(interruptView, 0, 2);
+    if (isDebugPaused && debugMeta) {
+      sendDebugCommand(5);
+    }
     if (inputMeta && !inputBar.classList.contains('hidden')) {
       Atomics.store(inputMeta, 0, 2);
       Atomics.notify(inputMeta, 0, 1);
@@ -703,11 +1003,24 @@ function renderPackageLists(): void {
 
 // Event wiring
 btnRun.addEventListener('click', () => {
-  void runActiveScript();
+  void runActiveScript(false);
+});
+
+btnDebug.addEventListener('click', () => {
+  void runActiveScript(true);
 });
 
 btnStop.addEventListener('click', () => {
   stopExecution();
+});
+
+btnStepOver.addEventListener('click', () => sendDebugCommand(1));
+btnStepInto.addEventListener('click', () => sendDebugCommand(2));
+btnStepOut.addEventListener('click', () => sendDebugCommand(3));
+btnContinue.addEventListener('click', () => sendDebugCommand(4));
+btnCloseDebug.addEventListener('click', () => {
+  debugInspectorOpen = false;
+  debugInspector.classList.add('hidden');
 });
 
 btnTheme.addEventListener('click', () => {
@@ -747,6 +1060,22 @@ inputBar.addEventListener('submit', (e) => {
 
 btnNewFile.addEventListener('click', () => openFileModal('create'));
 btnRenameFile.addEventListener('click', () => openFileModal('rename', state.activeFile));
+btnResetWorkspace.addEventListener('click', () => resetModal.classList.remove('hidden'));
+btnCloseResetModal.addEventListener('click', () => resetModal.classList.add('hidden'));
+btnCancelResetModal.addEventListener('click', () => resetModal.classList.add('hidden'));
+resetModal.addEventListener('click', (e) => {
+  if (e.target === resetModal) resetModal.classList.add('hidden');
+});
+btnConfirmResetModal.addEventListener('click', () => {
+  breakpointsByFile.clear();
+  syncBreakpointsToSab();
+  state.files = resetWorkspaceFiles();
+  state.activeFile = 'main.py';
+  switchActiveFile('main.py');
+  syncFilesToWorker();
+  resetModal.classList.add('hidden');
+  appendConsole('system', '[System] Workspace restored to default starter script.\n');
+});
 btnCloseFileModal.addEventListener('click', closeFileModal);
 btnCancelFileModal.addEventListener('click', closeFileModal);
 
@@ -782,6 +1111,14 @@ fileModalForm.addEventListener('submit', (e) => {
     const targetName = fileModalMode.targetName;
     const file = state.files.find((f) => f.name === targetName);
     if (file) {
+      const movedBps = breakpointsByFile.get(targetName);
+      if (movedBps) {
+        breakpointsByFile.delete(targetName);
+        if (candidate.toLowerCase().endsWith('.py')) {
+          breakpointsByFile.set(candidate, movedBps);
+        }
+        syncBreakpointsToSab();
+      }
       file.name = candidate;
       if (state.activeFile === currentName) {
         state.activeFile = candidate;
@@ -931,13 +1268,35 @@ window.addEventListener('mouseup', () => {
   saveSettings(state.settings);
 });
 
-// Escape closes open modals
+// Keyboard shortcuts: modals + step debugger
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    if (!fileModal.classList.contains('hidden')) {
+    if (!resetModal.classList.contains('hidden')) {
+      resetModal.classList.add('hidden');
+    } else if (!fileModal.classList.contains('hidden')) {
       closeFileModal();
     } else if (!packagesModal.classList.contains('hidden')) {
       packagesModal.classList.add('hidden');
+    }
+    return;
+  }
+
+  if (e.key === 'F9') {
+    e.preventDefault();
+    void runActiveScript(true);
+    return;
+  }
+
+  if (isDebugPaused) {
+    if (e.key === 'F10') {
+      e.preventDefault();
+      sendDebugCommand(1);
+    } else if (e.key === 'F11') {
+      e.preventDefault();
+      sendDebugCommand(e.shiftKey ? 3 : 2);
+    } else if (e.key === 'F8') {
+      e.preventDefault();
+      sendDebugCommand(4);
     }
   }
 });

@@ -2,7 +2,7 @@
 
 A static, browser-based Python IDE powered by **Pyodide `v314.0.8`** (Python 3.14.2) and **CodeMirror 6**. Everything runs 100% client-side inside your browser via WebAssembly and an ES Module Web Worker—no backend server required.
 
-**Live IDE:** https://kouhu1.github.io/chsfg-ide/
+**Live IDE:** https://stwho.github.io/chsfg-ide/
 
 ---
 
@@ -11,18 +11,19 @@ A static, browser-based Python IDE powered by **Pyodide `v314.0.8`** (Python 3.1
 1. [Quick Start](#quick-start)
 2. [Workspace & Multi-File Editing](#workspace--multi-file-editing)
 3. [Running Code & Streaming Output](#running-code--streaming-output)
-4. [Installing Libraries (Three Tiers)](#installing-libraries-three-tiers)
-5. [Interactive `input()` & Stopping Infinite Loops](#interactive-input--stopping-infinite-loops)
-6. [Matplotlib Plots](#matplotlib-plots)
-7. [Interface, Themes & Layout](#interface-themes--layout)
-8. [Local Development & Deployment](#local-development--deployment)
-9. [Privacy & Troubleshooting](#privacy--troubleshooting)
+4. [Step-by-Step Debugging (Teaching Mode)](#step-by-step-debugging-teaching-mode)
+5. [Installing Libraries (Three Tiers)](#installing-libraries-three-tiers)
+6. [Interactive `input()` & Stopping Infinite Loops](#interactive-input--stopping-infinite-loops)
+7. [Matplotlib Plots](#matplotlib-plots)
+8. [Interface, Themes & Layout](#interface-themes--layout)
+9. [Local Development & Deployment](#local-development--deployment)
+10. [Privacy & Troubleshooting](#privacy--troubleshooting)
 
 ---
 
 ## Quick Start
 
-1. Open the IDE at **https://kouhu1.github.io/chsfg-ide/**.
+1. Open the IDE at **https://stwho.github.io/chsfg-ide/**.
 2. Wait for the status pill in the top-right corner to change from **`Loading Python 3.14 runtime...`** to **`Ready`**.
    - On your very first visit, the page automatically reloads once so `coi-serviceworker.js` can enable Cross-Origin Isolation (`COI: Active`).
 3. Edit `main.py` in the left editor pane and click **Run** (or press **`Ctrl + Enter`** / **`Cmd + Enter`**).
@@ -84,7 +85,26 @@ with open("notes.txt", "w", encoding="utf-8") as f:
 | `Installing packages...` | Installing auto-detected imports or `micropip` packages. |
 | `Ready` | Runtime is idle and ready to run code. |
 | `Running` | Python code is currently executing (the **Stop** button is enabled). |
+| `Paused` | Step-by-step debugger is paused on the highlighted line waiting for your next step command. |
 | `Error` | Runtime initialization failed; see the console for details. |
+
+---
+
+## Step-by-Step Debugging (Teaching Mode)
+
+Built for classroom walkthroughs and live demonstrations (`COI: Active` mode):
+
+1. **Start Debugging:** Click **Debug** in the toolbar (or press **`F9`**). Execution pauses on the first executable line and highlights it in the editor.
+2. **Set Breakpoints:** Click the narrow gutter to the left of any `.py` line number to toggle a red breakpoint dot.
+3. **Step Controls:**
+   - **Step Over (`F10`):** Run the current line and pause on the next line in the same function (steps over function calls).
+   - **Step Into (`F11`):** Step inside a function call (or another imported `.py` file tab) to trace it line by line.
+   - **Step Out (`Shift + F11`):** Finish the rest of the current function and pause back in the caller.
+   - **Continue (`F8`):** Resume execution until the next breakpoint or end of script.
+   - **Stop:** Interrupt and exit the debug session immediately.
+4. **Inspect Variables & Call Stack:**
+   - The **Variables** table displays live `Locals` and `Globals` (`Name`, `Type`, `Value`) and highlights any variable whose value just changed (`*`).
+   - The **Call Stack** panel shows active frames (`function() — file:line`) so students can trace function calls and returns in real time.
 
 ---
 

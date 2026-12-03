@@ -26,6 +26,10 @@
               <span class="btn-icon">&#9654;</span>
               <span>Run</span>
             </button>
+            <button id="btn-debug" class="btn btn-debug" title="Debug step-by-step (F9)" disabled>
+              <span class="btn-icon">&#9679;</span>
+              <span>Debug</span>
+            </button>
             <button id="btn-stop" class="btn btn-danger" title="Stop execution" disabled>
               <span class="btn-icon">&#9632;</span>
               <span>Stop</span>
@@ -85,6 +89,9 @@
               <button id="btn-new-file" class="btn btn-ghost btn-sm" title="Create new file">
                 + New
               </button>
+              <button id="btn-reset-workspace" class="btn btn-ghost btn-sm" title="Restore starter workspace">
+                Reset
+              </button>
             </div>
           </div>
           <div id="editor-container" class="editor-container"></div>
@@ -130,6 +137,58 @@
               <button id="btn-clear-plots" class="btn btn-ghost btn-sm hidden" title="Clear rendered plots">
                 Clear Plots
               </button>
+            </div>
+          </div>
+
+          <div id="debug-inspector" class="debug-inspector hidden" aria-label="Step-by-step debugger">
+            <div class="debug-toolbar">
+              <div class="debug-step-buttons">
+                <button id="btn-step-over" class="btn btn-secondary btn-sm" title="Step Over (F10)" disabled>
+                  Step Over
+                </button>
+                <button id="btn-step-into" class="btn btn-secondary btn-sm" title="Step Into (F11)" disabled>
+                  Step Into
+                </button>
+                <button id="btn-step-out" class="btn btn-secondary btn-sm" title="Step Out (Shift+F11)" disabled>
+                  Step Out
+                </button>
+                <button id="btn-continue" class="btn btn-primary btn-sm" title="Continue to next breakpoint (F8)" disabled>
+                  Continue
+                </button>
+              </div>
+              <div class="debug-meta-actions">
+                <span id="debug-location" class="debug-location-pill">Idle</span>
+                <button id="btn-close-debug" class="btn btn-ghost btn-sm" title="Hide debugger panel" aria-label="Hide debugger panel">
+                  &#10005;
+                </button>
+              </div>
+            </div>
+
+            <div class="debug-body">
+              <div class="debug-pane debug-variables-pane">
+                <div class="debug-pane-title">Variables</div>
+                <div class="debug-scroll">
+                  <table class="debug-vars-table">
+                    <thead>
+                      <tr>
+                        <th>Name</th>
+                        <th>Type</th>
+                        <th>Value</th>
+                      </tr>
+                    </thead>
+                    <tbody id="debug-variables-body">
+                      <tr>
+                        <td colspan="3" class="debug-empty-cell">No variables yet.</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="debug-pane debug-stack-pane">
+                <div class="debug-pane-title">Call Stack</div>
+                <div id="debug-stack-list" class="debug-stack-list debug-scroll"></div>
+              </div>
             </div>
           </div>
 
@@ -248,6 +307,31 @@
             </button>
           </div>
         </form>
+      </div>
+    </div>
+
+    <!-- Reset Workspace Confirmation Modal -->
+    <div id="reset-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="reset-modal-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="reset-modal-title">Reset Workspace</h2>
+          <button id="btn-close-reset-modal" class="btn btn-ghost btn-sm" aria-label="Close modal">
+            &#10005;
+          </button>
+        </div>
+        <div class="file-modal-form">
+          <p class="modal-subtitle">
+            Restore the default <code>main.py</code> starter script and clear other workspace tabs?
+          </p>
+          <div class="modal-actions">
+            <button id="btn-cancel-reset-modal" type="button" class="btn btn-secondary">
+              Cancel
+            </button>
+            <button id="btn-confirm-reset-modal" type="button" class="btn btn-danger">
+              Reset Workspace
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 

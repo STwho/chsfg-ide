@@ -5,6 +5,7 @@ export type RuntimeStatus =
   | 'Installing packages...'
   | 'Ready'
   | 'Running'
+  | 'Paused'
   | 'Error';
 
 export interface WorkspaceFilePayload {
@@ -18,6 +19,27 @@ export interface InstalledPackageInfo {
   source: string;
 }
 
+export interface DebugVariable {
+  name: string;
+  type: string;
+  value: string;
+  changed: boolean;
+}
+
+export interface DebugStackFrame {
+  func: string;
+  file: string;
+  line: number;
+}
+
+export interface DebugPausedState {
+  file: string;
+  line: number;
+  locals: DebugVariable[];
+  globals: DebugVariable[];
+  stack: DebugStackFrame[];
+}
+
 export type WorkerInboundMessage =
   | {
       type: 'init';
@@ -26,12 +48,15 @@ export type WorkerInboundMessage =
       autoInstallPackages: string[];
       interruptSab?: SharedArrayBuffer;
       inputSab?: SharedArrayBuffer;
+      debugSab?: SharedArrayBuffer;
+      breakpointsSab?: SharedArrayBuffer;
     }
   | {
       type: 'run';
       activeFile: string;
       code: string;
       files: WorkspaceFilePayload[];
+      debug?: boolean;
     }
   | {
       type: 'sync-files';
@@ -57,6 +82,8 @@ export type WorkerOutboundMessage =
   | { type: 'system'; text: string }
   | { type: 'plot'; dataUrl: string }
   | { type: 'input-request'; prompt: string }
+  | { type: 'debug-paused'; state: DebugPausedState }
+  | { type: 'debug-resumed' }
   | { type: 'run-complete'; ok: boolean }
   | { type: 'package-op-result'; ok: boolean; action: 'install' | 'uninstall'; target: string; message: string }
   | { type: 'packages-updated'; packages: InstalledPackageInfo[] }
@@ -99,6 +126,9 @@ let workerBaseUrl = self.location.href;
 let interruptView: Uint8Array | null = null;
 let inputMeta: Int32Array | null = null;
 let inputData: Uint8Array | null = null;
+let debugMeta: Int32Array | null = null;
+let bpMeta: Int32Array | null = null;
+let bpData: Uint8Array | null = null;
 let micropipReady = false;
 const syncedFilenames = new Set<string>();
 
@@ -232,6 +262,32 @@ function setupPythonEnvironment(instance: PyodideInstance): void {
     post({ type: 'plot', dataUrl });
   });
 
+  instance.globals.set('_ide_get_breakpoints_json', () => {
+    if (!bpMeta || !bpData) return '{}';
+    const len = Atomics.load(bpMeta, 0);
+    if (len <= 0) return '{}';
+    const safeLen = Math.min(len, bpData.length);
+    const copied = new Uint8Array(safeLen);
+    copied.set(bpData.subarray(0, safeLen));
+    return new TextDecoder().decode(copied);
+  });
+
+  instance.globals.set('_ide_debug_pause', (stateJson: string) => {
+    if (!coiActive || !debugMeta) {
+      return 5;
+    }
+    const state = JSON.parse(stateJson) as DebugPausedState;
+    Atomics.store(debugMeta, 0, 0);
+    setStatus('Paused');
+    post({ type: 'debug-paused', state });
+    Atomics.wait(debugMeta, 0, 0);
+    const cmd = Atomics.load(debugMeta, 0);
+    Atomics.store(debugMeta, 0, 0);
+    post({ type: 'debug-resumed' });
+    setStatus('Running');
+    return cmd;
+  });
+
   instance.globals.set('_ide_blocking_input', (promptText: string) => {
     if (!coiActive || !inputMeta || !inputData) {
       return { interrupted: false, unsupported: true, value: '' };
@@ -317,6 +373,132 @@ def _ide_ensure_matplotlib_patched():
 
     _ide_show._ide_patched = True
     plt.show = _ide_show
+
+class _IdeDebugger:
+    def __init__(self):
+        self.mode = "into"
+        self.target_depth = 1
+        self.prev_vars = {}
+
+    def _user_frames(self, frame):
+        frames = []
+        f = frame
+        while f is not None:
+            fn = f.f_code.co_filename
+            if isinstance(fn, str) and fn.startswith("/home/pyodide/"):
+                frames.append(f)
+            f = f.f_back
+        return frames
+
+    def _serialize_scope(self, scope_dict, frame_key):
+        import types
+        prev = self.prev_vars.get(frame_key, {})
+        current = {}
+        items = []
+        for k, v in scope_dict.items():
+            if not isinstance(k, str):
+                continue
+            if k.startswith("__") or k.startswith("_ide_") or k in ("_run_globals", "_compiled", "_debugger"):
+                continue
+            if isinstance(v, types.ModuleType):
+                continue
+            if isinstance(v, types.FunctionType) and getattr(v, "__name__", None) == k:
+                continue
+            try:
+                r = repr(v)
+            except Exception:
+                r = "<unprintable>"
+            if len(r) > 180:
+                r = r[:177] + "..."
+            current[k] = r
+            changed = (k not in prev) or (prev[k] != r)
+            items.append({
+                "name": k,
+                "type": type(v).__name__,
+                "value": r,
+                "changed": changed,
+            })
+        self.prev_vars[frame_key] = current
+        return items
+
+    def trace_dispatch(self, frame, event, arg):
+        fn = frame.f_code.co_filename
+        if not isinstance(fn, str) or not fn.startswith("/home/pyodide/"):
+            return None
+
+        if event == "call":
+            return self.trace_dispatch
+
+        if event != "line":
+            return self.trace_dispatch
+
+        import json
+        user_frames = self._user_frames(frame)
+        depth = len(user_frames)
+        rel_file = fn[len("/home/pyodide/"):]
+        line_no = frame.f_lineno
+
+        try:
+            bp_map = json.loads(_ide_get_breakpoints_json())
+        except Exception:
+            bp_map = {}
+        is_bp = line_no in bp_map.get(rel_file, [])
+
+        should_pause = False
+        if is_bp:
+            should_pause = True
+        elif self.mode == "into":
+            should_pause = True
+        elif self.mode == "over":
+            should_pause = depth <= self.target_depth
+        elif self.mode == "out":
+            should_pause = depth < self.target_depth
+
+        if not should_pause:
+            return self.trace_dispatch
+
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except Exception:
+            pass
+
+        is_module_frame = frame.f_locals is frame.f_globals
+        locals_list = [] if is_module_frame else self._serialize_scope(frame.f_locals, ("L", id(frame)))
+        globals_list = self._serialize_scope(frame.f_globals, ("G", id(frame.f_globals)))
+        stack_list = [
+            {
+                "func": f.f_code.co_name,
+                "file": f.f_code.co_filename[len("/home/pyodide/"):],
+                "line": f.f_lineno,
+            }
+            for f in user_frames
+        ]
+
+        payload = json.dumps({
+            "file": rel_file,
+            "line": line_no,
+            "locals": locals_list,
+            "globals": globals_list,
+            "stack": stack_list,
+        })
+
+        cmd = _ide_debug_pause(payload)
+        if cmd == 1:
+            self.mode = "over"
+            self.target_depth = depth
+        elif cmd == 2:
+            self.mode = "into"
+        elif cmd == 3:
+            self.mode = "out"
+            self.target_depth = depth
+        elif cmd == 4:
+            self.mode = "continue"
+        else:
+            sys.settrace(None)
+            raise KeyboardInterrupt()
+
+        return self.trace_dispatch
 `);
 }
 
@@ -462,6 +644,11 @@ async function handleInit(msg: Extract<WorkerInboundMessage, { type: 'init' }>):
     inputMeta = new Int32Array(msg.inputSab, 0, 2);
     inputData = new Uint8Array(msg.inputSab, 8);
   }
+  if (msg.debugSab && msg.breakpointsSab) {
+    debugMeta = new Int32Array(msg.debugSab, 0, 4);
+    bpMeta = new Int32Array(msg.breakpointsSab, 0, 1);
+    bpData = new Uint8Array(msg.breakpointsSab, 4);
+  }
 
   setStatus('Loading Python 3.14 runtime...');
   try {
@@ -504,11 +691,24 @@ async function handleRun(msg: Extract<WorkerInboundMessage, { type: 'run' }>): P
     return;
   }
 
+  const debugMode = Boolean(msg.debug);
+  if (debugMode && (!self.crossOriginIsolated || !debugMeta)) {
+    post({
+      type: 'stderr',
+      text: 'Step-by-step debugging requires Cross-Origin Isolation (SharedArrayBuffer). Reload once the service worker activates or use Run.\n',
+    });
+    post({ type: 'run-complete', ok: false });
+    return;
+  }
+
   if (interruptView) {
     Atomics.store(interruptView, 0, 0);
   }
   if (inputMeta) {
     Atomics.store(inputMeta, 0, 0);
+  }
+  if (debugMeta) {
+    Atomics.store(debugMeta, 0, 0);
   }
 
   let runOk = true;
@@ -546,6 +746,7 @@ async function handleRun(msg: Extract<WorkerInboundMessage, { type: 'run' }>): P
     setStatus('Running');
     pyodide.globals.set('_ide_user_code', msg.code);
     pyodide.globals.set('_ide_user_filename', `/home/pyodide/${msg.activeFile}`);
+    pyodide.globals.set('_ide_debug_enabled', debugMode);
     pyodide.globals.set('_ide_mark_exception_reported', () => {
       exceptionReported = true;
     });
@@ -560,9 +761,13 @@ _run_globals = {
     "__builtins__": __builtins__,
 }
 
+_debugger = _IdeDebugger() if _ide_debug_enabled else None
+
 try:
     _ide_ensure_matplotlib_patched()
     _compiled = compile(_ide_user_code, _ide_user_filename, "exec")
+    if _debugger is not None:
+        sys.settrace(_debugger.trace_dispatch)
     exec(_compiled, _run_globals)
 except KeyboardInterrupt:
     print("\\nKeyboardInterrupt: execution stopped by user.", file=sys.stderr, flush=True)
@@ -573,6 +778,8 @@ except BaseException:
     _ide_mark_exception_reported()
     raise
 finally:
+    if _debugger is not None:
+        sys.settrace(None)
     try:
         sys.stdout.flush()
         sys.stderr.flush()

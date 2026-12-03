@@ -27,7 +27,7 @@ const STORAGE_KEYS = {
   settings: 'pyide_settings_v1',
 } as const;
 
-export const DEFAULT_MAIN_PY = `import sys
+export const LEGACY_DEFAULT_MAIN_PY = `import sys
 import time
 
 print("Welcome to Python Script IDE (Pyodide 314.0.8)")
@@ -43,6 +43,50 @@ print("\\nTips:")
 print("• Create additional .py/.txt/.csv/.json tabs and import them directly.")
 print("• Import built-in packages like numpy, pandas, or matplotlib on demand.")
 print("• Install PyPI packages or ./wheels/*.whl files from the Packages panel.")
+`;
+
+export const DEFAULT_MAIN_PY = `import sys
+import time
+
+# ============================================================
+#   Welcome to Mr Hu's Python IDE — Bigger on the Inside!
+#   Tip: Click "Debug" to step through this script line by line!
+# ============================================================
+
+teacher = "Mr Hu"
+gallifrey_year = 2026
+sonic_charge = 98
+
+def tardis_boot(pilot, charge):
+    status = "Wibbly-wobbly, timey-wimey"
+    charge += 2
+    return f"[{pilot}'s TARDIS] {status}... Sonic Screwdriver at {charge}%!"
+
+print(f"Python {sys.version.split()[0]} online — Allons-y!")
+print("-" * 52)
+
+for pulse in range(1, 4):
+    print(f"Vworp... vworp... materializing ({pulse}/3)", flush=True)
+    time.sleep(0.15)
+
+message = tardis_boot(teacher, sonic_charge)
+print("\\n" + message)
+
+# Secret Easter Egg for curious students:
+tardis = r"""
+         ___
+        |===|
+     ___|___|___
+    |  POLICE   |
+    |=== BOX ===|
+    | [ ] | [ ] |   "Wait... you're Mr Hu?"
+    | [ ] | [ ] |   "Just Mr Hu. (No, not *that* Doctor...
+    |  _  |  _  |    unless you forget your indentation!)"
+    | |_| | |_| |
+    |_____|_____|
+"""
+print(tardis)
+print("Try clicking 'Debug' above to watch variables change step-by-step!")
 `;
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -115,6 +159,11 @@ export function loadWorkspaceState(): WorkspaceState {
 
   if (files.length === 0) {
     files = [{ name: 'main.py', content: DEFAULT_MAIN_PY }];
+  } else {
+    const mainFile = files.find((f) => f.name === 'main.py');
+    if (mainFile && mainFile.content === LEGACY_DEFAULT_MAIN_PY) {
+      mainFile.content = DEFAULT_MAIN_PY;
+    }
   }
 
   const savedActive = window.localStorage.getItem(STORAGE_KEYS.activeFile);
@@ -172,6 +221,12 @@ export function saveCustomPackages(packages: string[]): void {
 
 export function saveSettings(settings: AppSettings): void {
   safeWriteJson(STORAGE_KEYS.settings, settings);
+}
+
+export function resetWorkspaceFiles(): WorkspaceFile[] {
+  const files: WorkspaceFile[] = [{ name: 'main.py', content: DEFAULT_MAIN_PY }];
+  saveFiles(files, 'main.py');
+  return files;
 }
 
 // Precomputed CRC32 table for lightweight store-mode ZIP exports
