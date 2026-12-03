@@ -27,7 +27,8 @@ const STORAGE_KEYS = {
   settings: 'pyide_settings_v1',
 } as const;
 
-export const LEGACY_DEFAULT_MAIN_PY = `import sys
+export const LEGACY_DEFAULT_SCRIPTS: readonly string[] = [
+  `import sys
 import time
 
 print("Welcome to Python Script IDE (Pyodide 314.0.8)")
@@ -43,9 +44,8 @@ print("\\nTips:")
 print("• Create additional .py/.txt/.csv/.json tabs and import them directly.")
 print("• Import built-in packages like numpy, pandas, or matplotlib on demand.")
 print("• Install PyPI packages or ./wheels/*.whl files from the Packages panel.")
-`;
-
-export const DEFAULT_MAIN_PY = `import sys
+`,
+  `import sys
 import time
 
 # ============================================================
@@ -87,6 +87,30 @@ tardis = r"""
 """
 print(tardis)
 print("Try clicking 'Debug' above to watch variables change step-by-step!")
+`,
+];
+
+export const DEFAULT_MAIN_PY = `import sys
+import time
+
+# Welcome to Mr Hu's Python IDE (Type 40 — slightly bigger on the inside)
+teacher = "Mr Hu"
+student = "Guest"  # Try changing this to "Doctor"
+
+def welcome(name, instructor):
+    if name.strip().lower() in ("doctor", "who", "the doctor"):
+        return f"Nice try — there is only one {instructor} in this classroom. Allons-y!"
+    return f"Hello {name}! Welcome to {instructor}'s Python class."
+
+print(f"Python {sys.version.split()[0]} ready.")
+print("-" * 40)
+
+for step in range(1, 4):
+    print(f"Boot check {step}/3...", flush=True)
+    time.sleep(0.15)
+
+print("\\n" + welcome(student, teacher))
+print("Tip: Click 'Debug' to step through this code line by line.")
 `;
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -161,7 +185,7 @@ export function loadWorkspaceState(): WorkspaceState {
     files = [{ name: 'main.py', content: DEFAULT_MAIN_PY }];
   } else {
     const mainFile = files.find((f) => f.name === 'main.py');
-    if (mainFile && mainFile.content === LEGACY_DEFAULT_MAIN_PY) {
+    if (mainFile && LEGACY_DEFAULT_SCRIPTS.includes(mainFile.content)) {
       mainFile.content = DEFAULT_MAIN_PY;
     }
   }
