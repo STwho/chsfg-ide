@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Python Script IDE — Pyodide 3.14</title>
+    <!-- Must be the very first script so COOP/COEP headers activate SharedArrayBuffer on static hosts -->
+    <script src="./coi-serviceworker.js"></script>
+  </head>
+  <body>
+    <div id="app" class="ide-shell">
+      <header class="toolbar">
+        <div class="toolbar-left">
+          <div class="brand">
+            <span class="brand-badge">PY</span>
+            <div class="brand-text">
+              <span class="brand-title">Python Script IDE</span>
+              <span class="brand-sub" id="python-version-label">Pyodide 314.0.8</span>
+            </div>
+          </div>
+
+          <div class="toolbar-divider"></div>
+
+          <div class="run-controls">
+            <button id="btn-run" class="btn btn-primary" title="Run script (Ctrl/Cmd + Enter)" disabled>
+              <span class="btn-icon">&#9654;</span>
+              <span>Run</span>
+            </button>
+            <button id="btn-stop" class="btn btn-danger" title="Stop execution" disabled>
+              <span class="btn-icon">&#9632;</span>
+              <span>Stop</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="toolbar-center">
+          <button id="btn-packages" class="btn btn-secondary" title="Open Package Manager">
+            <span>Packages</span>
+            <span id="packages-count-badge" class="pill-count">0</span>
+          </button>
+          <button id="btn-upload" class="btn btn-secondary" title="Upload .py, .txt, .csv, or .json files">
+            <span>Upload</span>
+          </button>
+          <input
+            id="file-upload-input"
+            type="file"
+            multiple
+            accept=".py,.txt,.csv,.json"
+            hidden
+          />
+          <button id="btn-download" class="btn btn-secondary" title="Download active file">
+            <span>Download</span>
+          </button>
+          <button id="btn-export-all" class="btn btn-secondary" title="Export all workspace files as ZIP">
+            <span>Export All</span>
+          </button>
+        </div>
+
+        <div class="toolbar-right">
+          <span
+            id="coi-badge"
+            class="badge badge-muted"
+            title="Cross-Origin Isolation status for SharedArrayBuffer interrupts and blocking input()"
+          >
+            COI: Checking...
+          </span>
+          <span id="status-pill" class="status-pill status-loading" role="status" aria-live="polite">
+            <span class="status-dot"></span>
+            <span id="status-text">Loading Python 3.14 runtime...</span>
+          </span>
+          <button id="btn-theme" class="btn btn-icon-only" title="Toggle Dark/Light theme" aria-label="Toggle theme">
+            <span id="theme-icon">&#9788;</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="workspace" id="workspace">
+        <section class="pane pane-editor" id="pane-editor">
+          <div class="pane-header tab-bar-header">
+            <div class="file-tabs" id="file-tabs" role="tablist" aria-label="Workspace files"></div>
+            <div class="tab-actions">
+              <button id="btn-rename-file" class="btn btn-ghost btn-sm" title="Rename active file">
+                Rename
+              </button>
+              <button id="btn-new-file" class="btn btn-ghost btn-sm" title="Create new file">
+                + New
+              </button>
+            </div>
+          </div>
+          <div id="editor-container" class="editor-container"></div>
+        </section>
+
+        <div
+          id="pane-resizer"
+          class="pane-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize editor and output panes"
+          tabindex="0"
+        ></div>
+
+        <section class="pane pane-output" id="pane-output">
+          <div class="pane-header output-header">
+            <div class="output-tabs" role="tablist">
+              <button
+                id="tab-console"
+                class="output-tab active"
+                data-output-tab="console"
+                role="tab"
+                aria-selected="true"
+              >
+                Console
+              </button>
+              <button
+                id="tab-plots"
+                class="output-tab"
+                data-output-tab="plots"
+                role="tab"
+                aria-selected="false"
+              >
+                Plots
+                <span id="plots-count-badge" class="pill-count hidden">0</span>
+              </button>
+            </div>
+
+            <div class="output-actions">
+              <button id="btn-clear-console" class="btn btn-ghost btn-sm" title="Clear console output">
+                Clear Console
+              </button>
+              <button id="btn-clear-plots" class="btn btn-ghost btn-sm hidden" title="Clear rendered plots">
+                Clear Plots
+              </button>
+            </div>
+          </div>
+
+          <div id="console-panel" class="output-panel">
+            <div id="console-output" class="console-output" aria-live="polite"></div>
+            <form id="input-bar" class="input-bar hidden" autocomplete="off">
+              <label id="input-prompt-label" class="input-prompt-label" for="console-input-field">
+                &gt;
+              </label>
+              <input
+                id="console-input-field"
+                type="text"
+                class="console-input-field"
+                placeholder="Type input and press Enter..."
+              />
+              <button type="submit" class="btn btn-primary btn-sm">Submit</button>
+            </form>
+          </div>
+
+          <div id="plots-panel" class="output-panel hidden">
+            <div id="plots-empty" class="plots-empty">
+              <p>No Matplotlib plots yet.</p>
+              <p class="plots-empty-hint">
+                Import <code>matplotlib.pyplot as plt</code> and call <code>plt.show()</code> to render figures here.
+              </p>
+            </div>
+            <div id="plots-gallery" class="plots-gallery"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Package Manager Modal / Drawer -->
+    <div id="packages-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="packages-modal-title">
+      <div class="modal-drawer">
+        <div class="modal-header">
+          <div>
+            <h2 id="packages-modal-title">Package Manager (micropip)</h2>
+            <p class="modal-subtitle">
+              Built-in packages (numpy, pandas, matplotlib, scipy) auto-install on import. Use micropip for PyPI packages or local wheels.
+            </p>
+          </div>
+          <button id="btn-close-packages" class="btn btn-ghost btn-sm" aria-label="Close package manager">
+            &#10005;
+          </button>
+        </div>
+
+        <form id="package-install-form" class="package-install-form">
+          <input
+            id="package-input"
+            type="text"
+            class="text-input"
+            placeholder="PyPI name (e.g. cowsay), URL, or ./wheels/my_pkg.whl"
+            autocomplete="off"
+          />
+          <button id="btn-install-package" type="submit" class="btn btn-primary">
+            Install
+          </button>
+        </form>
+
+        <div class="package-options-row">
+          <label class="checkbox-label">
+            <input id="toggle-auto-reinstall" type="checkbox" checked />
+            <span>Auto-reinstall saved custom packages on startup</span>
+          </label>
+        </div>
+
+        <div id="package-feedback" class="package-feedback hidden"></div>
+
+        <div class="package-lists">
+          <div class="package-section">
+            <h3 class="package-section-title">Saved Custom Packages</h3>
+            <div id="saved-packages-list" class="package-list"></div>
+          </div>
+
+          <div class="package-section">
+            <div class="package-section-header">
+              <h3 class="package-section-title">Installed Packages</h3>
+              <button id="btn-refresh-packages" class="btn btn-ghost btn-sm" type="button">
+                Refresh
+              </button>
+            </div>
+            <div id="installed-packages-list" class="package-list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Create / Rename File Modal -->
+    <div id="file-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="file-modal-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="file-modal-title">New File</h2>
+          <button id="btn-close-file-modal" class="btn btn-ghost btn-sm" aria-label="Close modal">
+            &#10005;
+          </button>
+        </div>
+        <form id="file-modal-form" class="file-modal-form">
+          <label for="file-name-input" class="field-label">
+            Filename (.py, .txt, .csv, .json)
+          </label>
+          <input
+            id="file-name-input"
+            type="text"
+            class="text-input"
+            placeholder="e.g. helper.py"
+            autocomplete="off"
+          />
+          <div id="file-modal-error" class="field-error hidden"></div>
+          <div class="modal-actions">
+            <button id="btn-cancel-file-modal" type="button" class="btn btn-secondary">
+              Cancel
+            </button>
+            <button id="btn-submit-file-modal" type="submit" class="btn btn-primary">
+              Create
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
