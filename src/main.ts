@@ -96,6 +96,7 @@ const btnTutorAsk = document.getElementById('btn-tutor-ask') as HTMLButtonElemen
 const btnTutorError = document.getElementById('btn-tutor-error') as HTMLButtonElement;
 const btnTutorHint = document.getElementById('btn-tutor-hint') as HTMLButtonElement;
 const btnTutorReview = document.getElementById('btn-tutor-review') as HTMLButtonElement;
+const btnTutorExpand = document.getElementById('btn-tutor-expand') as HTMLButtonElement;
 
 // Debugger UI elements
 const debugInspector = document.getElementById('debug-inspector') as HTMLDivElement;
@@ -1146,6 +1147,13 @@ function renderTutorMarkdown(container: HTMLElement, markdown: string): void {
     for (const para of paragraphs) {
       const trimmed = para.trim();
       if (!trimmed) continue;
+      if (/^#{1,3}\s+/.test(trimmed) && !trimmed.includes('\n')) {
+        const heading = document.createElement('h4');
+        heading.className = 'tutor-heading';
+        appendInlineFormatted(heading, trimmed.replace(/^#{1,3}\s+/, ''));
+        container.appendChild(heading);
+        continue;
+      }
       const p = document.createElement('p');
       const lines = trimmed.split('\n');
       lines.forEach((line, idx) => {
@@ -1180,6 +1188,7 @@ function updateTutorButtons(): void {
   btnTutorError.disabled = blocked;
   btnTutorHint.disabled = blocked;
   btnTutorReview.disabled = blocked;
+  btnTutorExpand.disabled = blocked;
   btnTutorAsk.disabled = blocked;
   btnTutorAsk.textContent = isTutorPending
     ? 'Thinking...'
@@ -1238,7 +1247,7 @@ function createTutorMessageBubble(
   return { card, body, badge };
 }
 
-type TutorMode = 'explain-error' | 'hint' | 'review' | 'ask';
+type TutorMode = 'explain-error' | 'hint' | 'review' | 'expand' | 'ask';
 
 async function askTutor(mode: TutorMode, customQuestion?: string): Promise<void> {
   if (isTutorPending || Date.now() < tutorCooldownUntil) return;
@@ -1255,6 +1264,7 @@ async function askTutor(mode: TutorMode, customQuestion?: string): Promise<void>
     'explain-error': 'Explain the latest error in my code',
     hint: 'Give me a hint on what to do next',
     review: 'Review my code',
+    expand: 'Explain that in more detail',
     ask: trimmedQuestion,
   };
 
@@ -1348,6 +1358,10 @@ btnTutorHint.addEventListener('click', () => {
 
 btnTutorReview.addEventListener('click', () => {
   void askTutor('review');
+});
+
+btnTutorExpand.addEventListener('click', () => {
+  void askTutor('expand');
 });
 
 tutorForm.addEventListener('submit', (e) => {

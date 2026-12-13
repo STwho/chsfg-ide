@@ -117,6 +117,7 @@ The **Tutor** tab in the right pane provides Socratic Python tutoring without ha
   - **Explain Error:** Reads your active file and the latest Console traceback to explain what went wrong and guide you toward the fix.
   - **Give Me a Hint:** Gives a concise, line-referenced next hint using a 3-step progressive hint ladder across follow-up turns.
   - **Review Code:** Checks your script for logic bugs or edge cases and asks one focused question.
+  - **Explain More:** Expands the previous explanation with step-by-step reasoning and an unrelated small example (you can also just ask naturally in chat for "more detail", "step by step", or "an example").
 - **Ask Your Own Question:** Type any Python question in the bottom bar and press **Enter** / **Ask**.
 - **Quota & Key Protection:** Requests go through the [`chsfg-tutor`](tutor-worker/worker.js) Cloudflare Worker (`https://chsfg-tutor.mygdan.workers.dev`), which enforces:
   - **Origin Lock:** Only requests from `https://stwho.github.io` (and local dev origins) are accepted.

@@ -13,13 +13,20 @@ CORE TEACHING RULES:
 
 WRITING STYLE (ADAPTED ASD-STE100 FOR LOW COGNITIVE LOAD):
 - Keep full academic rigor: use exact Python terms (\`TypeError\`, \`index\`, \`return value\`, \`scope\`, \`str\`, \`int\`, \`list\`) consistently—never swap synonyms for the same concept.
-- Write short sentences (aim for 15 words or fewer, one idea per sentence).
+- Write short sentences (aim for 15–18 words or fewer, one idea per sentence).
 - Use active voice and direct instructions (write "Check line 6." instead of "Line 6 should be checked.").
-- Put concrete facts before abstract rules:
+- Avoid long walls of text: use short headings or tight bullet points.
+
+RESPONSE DEPTH:
+- Default (Concise mode): Keep replies concise (around 80–120 words):
   1. **What happened** (1–2 short lines citing the exact line number or error).
   2. **Why** (1–2 short lines or 2–3 tight bullet points explaining the Python rule).
   3. **Next step** (exactly ONE short guiding question).
-- Keep total reply under 120 words. Avoid long paragraphs and filler phrases.`;
+- Expanded mode (when "Depth: expanded" is set OR the student asks for more detail, an example, or a step-by-step explanation): Do NOT restrict yourself to 120 words. Give enough explanation to help the student truly learn (typically 180–300 words, never padded):
+  1. Keep the same clear, short ASD-STE100 sentences and exact Python terms.
+  2. Break the concept down step by step or trace how values change line by line.
+  3. Include a small 2–4 line Python example using **unrelated** variable names when helpful.
+  4. Never write the complete solution to the student's task, and end with one focused question.`;
 
 const MAX_BODY_BYTES = 32768;
 const MAX_CODE_CHARS = 6000;
@@ -33,8 +40,18 @@ const MODE_PROMPTS = {
   hint: 'Give me a Socratic hint on the next improvement or bug to investigate in my code without solving it for me.',
   review:
     'Review my Python code for clarity, edge cases, or logic issues and suggest one thing I should think about next.',
+  expand:
+    'Expand on the previous explanation or current issue in more depth so I truly understand the Python concept, using clear step-by-step reasoning and a small unrelated example if helpful, without solving my code for me.',
   ask: 'Answer my question about my Python code or concept using the progressive hint rules.',
 };
+
+function isExpandedRequest(mode, question) {
+  if (mode === 'expand') return true;
+  if (typeof question !== 'string') return false;
+  return /\b(expand|more detail|in detail|explain more|tell me more|elaborate|deeper|walk me through|step by step|break it down|give an example)\b/i.test(
+    question
+  );
+}
 
 function parseAllowedOrigins(env) {
   return (env.ALLOWED_ORIGINS || 'https://stwho.github.io')
@@ -79,7 +96,7 @@ function numberLines(code) {
     .join('\n');
 }
 
-function buildUserContextPrompt({ mode, filename, code, consoleOutput, question }) {
+function buildUserContextPrompt({ mode, filename, code, consoleOutput, question }, expanded) {
   const safeMode = Object.prototype.hasOwnProperty.call(MODE_PROMPTS, mode) ? mode : 'ask';
   const safeFile = typeof filename === 'string' && filename.trim() ? filename.trim().slice(0, 80) : 'main.py';
   const numberedCode = numberLines(truncateText(code, MAX_CODE_CHARS));
@@ -88,6 +105,7 @@ function buildUserContextPrompt({ mode, filename, code, consoleOutput, question 
 
   const parts = [
     `Request mode: ${safeMode} — ${MODE_PROMPTS[safeMode]}`,
+    `Depth: ${expanded ? 'expanded' : 'concise'}`,
     `Active file (${safeFile}):\n\`\`\`python\n${numberedCode}\n\`\`\``,
   ];
 
@@ -118,7 +136,7 @@ function sanitizeHistory(rawHistory) {
     }));
 }
 
-async function callGemini(env, history, userPrompt) {
+async function callGemini(env, history, userPrompt, maxTokens = 400) {
   const apiKey = typeof env.GEMINI_API_KEY === 'string' ? env.GEMINI_API_KEY.trim() : '';
   if (!apiKey) {
     return null;
@@ -144,7 +162,7 @@ async function callGemini(env, history, userPrompt) {
     },
     contents,
     generationConfig: {
-      maxOutputTokens: 400,
+      maxOutputTokens: maxTokens,
       temperature: 0.35,
     },
   });
@@ -194,7 +212,7 @@ function extractWorkersAiText(result) {
   return '';
 }
 
-async function callWorkersAi(env, history, userPrompt) {
+async function callWorkersAi(env, history, userPrompt, maxTokens = 400) {
   const models = [
     (env.CF_AI_MODEL || '@cf/qwen/qwen2.5-coder-32b-instruct').trim(),
     (env.CF_AI_FALLBACK_MODEL || '@cf/google/gemma-4-26b-a4b-it').trim(),
@@ -211,7 +229,7 @@ async function callWorkersAi(env, history, userPrompt) {
     try {
       const result = await env.AI.run(model, {
         messages,
-        max_tokens: 400,
+        max_tokens: maxTokens,
         temperature: 0.35,
       });
       const text = extractWorkersAiText(result);
@@ -330,14 +348,16 @@ export default {
     }
 
     const history = sanitizeHistory(body?.history);
-    const userPrompt = buildUserContextPrompt(body ?? {});
+    const expanded = isExpandedRequest(body?.mode, body?.question);
+    const maxTokens = expanded ? 700 : 400;
+    const userPrompt = buildUserContextPrompt(body ?? {}, expanded);
     const geminiConfigured = Boolean(
       typeof env.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim()
     );
 
     if (geminiConfigured) {
       try {
-        const geminiResult = await callGemini(env, history, userPrompt);
+        const geminiResult = await callGemini(env, history, userPrompt, maxTokens);
         if (geminiResult) {
           console.log(
             JSON.stringify({
@@ -345,6 +365,7 @@ export default {
               provider: 'gemini',
               model: geminiResult.model,
               mode: body?.mode || 'ask',
+              expanded,
             })
           );
           return jsonResponse(
@@ -370,7 +391,7 @@ export default {
     }
 
     try {
-      const cfResult = await callWorkersAi(env, history, userPrompt);
+      const cfResult = await callWorkersAi(env, history, userPrompt, maxTokens);
       console.log(
         JSON.stringify({
           event: 'tutor_reply',
@@ -378,6 +399,7 @@ export default {
           model: cfResult.model,
           fallbackUsed: geminiConfigured,
           mode: body?.mode || 'ask',
+          expanded,
         })
       );
       return jsonResponse(
