@@ -72,9 +72,11 @@ const editorContainer = document.getElementById('editor-container') as HTMLDivEl
 
 const tabConsole = document.getElementById('tab-console') as HTMLButtonElement;
 const tabPlots = document.getElementById('tab-plots') as HTMLButtonElement;
+const tabTutor = document.getElementById('tab-tutor') as HTMLButtonElement;
 const plotsCountBadge = document.getElementById('plots-count-badge') as HTMLSpanElement;
 const btnClearConsole = document.getElementById('btn-clear-console') as HTMLButtonElement;
 const btnClearPlots = document.getElementById('btn-clear-plots') as HTMLButtonElement;
+const btnClearTutor = document.getElementById('btn-clear-tutor') as HTMLButtonElement;
 
 const consolePanel = document.getElementById('console-panel') as HTMLDivElement;
 const consoleOutput = document.getElementById('console-output') as HTMLDivElement;
@@ -85,6 +87,15 @@ const consoleInputField = document.getElementById('console-input-field') as HTML
 const plotsPanel = document.getElementById('plots-panel') as HTMLDivElement;
 const plotsEmpty = document.getElementById('plots-empty') as HTMLDivElement;
 const plotsGallery = document.getElementById('plots-gallery') as HTMLDivElement;
+
+const tutorPanel = document.getElementById('tutor-panel') as HTMLDivElement;
+const tutorMessagesEl = document.getElementById('tutor-messages') as HTMLDivElement;
+const tutorForm = document.getElementById('tutor-form') as HTMLFormElement;
+const tutorInput = document.getElementById('tutor-input') as HTMLInputElement;
+const btnTutorAsk = document.getElementById('btn-tutor-ask') as HTMLButtonElement;
+const btnTutorError = document.getElementById('btn-tutor-error') as HTMLButtonElement;
+const btnTutorHint = document.getElementById('btn-tutor-hint') as HTMLButtonElement;
+const btnTutorReview = document.getElementById('btn-tutor-review') as HTMLButtonElement;
 
 // Debugger UI elements
 const debugInspector = document.getElementById('debug-inspector') as HTMLDivElement;
@@ -137,6 +148,16 @@ let installedPackages: InstalledPackageInfo[] = [];
 let fileModalMode: { mode: 'create' } | { mode: 'rename'; targetName: string } | null = null;
 let suppressEditorChange = false;
 const breakpointsByFile = new Map<string, Set<number>>();
+
+// AI Tutor state
+const TUTOR_API_URL = 'https://chsfg-tutor.mygdan.workers.dev/api/help';
+const TUTOR_COOLDOWN_MS = 15000;
+const TUTOR_CLIENT_ID_KEY = 'pyide_tutor_client_id_v1';
+let recentConsoleText = '';
+let isTutorPending = false;
+let tutorCooldownUntil = 0;
+let tutorCooldownTimer: number | null = null;
+const tutorHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [];
 
 // SharedArrayBuffers when Cross-Origin Isolated
 const INPUT_BUFFER_BYTES = 65536;
@@ -388,19 +409,33 @@ function appendConsole(kind: 'stdout' | 'stderr' | 'system' | 'stdin', text: str
   span.textContent = text;
   consoleOutput.appendChild(span);
   consoleOutput.scrollTop = consoleOutput.scrollHeight;
+
+  recentConsoleText += text;
+  if (recentConsoleText.length > 3500) {
+    recentConsoleText = recentConsoleText.slice(-3000);
+  }
 }
 
-function switchOutputTab(tab: 'console' | 'plots'): void {
+function switchOutputTab(tab: 'console' | 'plots' | 'tutor'): void {
+  const showConsole = tab === 'console';
   const showPlots = tab === 'plots';
-  tabConsole.classList.toggle('active', !showPlots);
-  tabConsole.setAttribute('aria-selected', String(!showPlots));
+  const showTutor = tab === 'tutor';
+
+  tabConsole.classList.toggle('active', showConsole);
+  tabConsole.setAttribute('aria-selected', String(showConsole));
   tabPlots.classList.toggle('active', showPlots);
   tabPlots.setAttribute('aria-selected', String(showPlots));
-  consolePanel.classList.toggle('hidden', showPlots);
-  debugInspector.classList.toggle('hidden', showPlots || !debugInspectorOpen);
+  tabTutor.classList.toggle('active', showTutor);
+  tabTutor.setAttribute('aria-selected', String(showTutor));
+
+  consolePanel.classList.toggle('hidden', !showConsole);
+  debugInspector.classList.toggle('hidden', !showConsole || !debugInspectorOpen);
   plotsPanel.classList.toggle('hidden', !showPlots);
-  btnClearConsole.classList.toggle('hidden', showPlots);
+  tutorPanel.classList.toggle('hidden', !showTutor);
+
+  btnClearConsole.classList.toggle('hidden', !showConsole);
   btnClearPlots.classList.toggle('hidden', !showPlots);
+  btnClearTutor.classList.toggle('hidden', !showTutor);
 }
 
 function addPlot(dataUrl: string): void {
@@ -1032,13 +1067,292 @@ btnTheme.addEventListener('click', () => {
 
 tabConsole.addEventListener('click', () => switchOutputTab('console'));
 tabPlots.addEventListener('click', () => switchOutputTab('plots'));
+tabTutor.addEventListener('click', () => switchOutputTab('tutor'));
 
 btnClearConsole.addEventListener('click', () => {
   consoleOutput.innerHTML = '';
+  recentConsoleText = '';
 });
 
 btnClearPlots.addEventListener('click', () => {
   clearPlots();
+});
+
+btnClearTutor.addEventListener('click', () => {
+  tutorHistory.length = 0;
+  tutorMessagesEl.innerHTML = '';
+  const empty = document.createElement('div');
+  empty.className = 'tutor-empty';
+  const title = document.createElement('p');
+  const strong = document.createElement('strong');
+  strong.textContent = "Mr Hu's AI Python Tutor";
+  title.appendChild(strong);
+  const hint = document.createElement('p');
+  hint.className = 'plots-empty-hint';
+  hint.textContent =
+    'Ask a question below or click Explain Error, Give Me a Hint, or Review Code for Socratic guidance without spoilers.';
+  empty.append(title, hint);
+  tutorMessagesEl.appendChild(empty);
+});
+
+function getTutorClientId(): string {
+  try {
+    const existing = window.localStorage.getItem(TUTOR_CLIENT_ID_KEY);
+    if (existing) return existing;
+    const created =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `stu_${Math.random().toString(36).slice(2, 12)}`;
+    window.localStorage.setItem(TUTOR_CLIENT_ID_KEY, created);
+    return created;
+  } catch {
+    return 'stu_anon';
+  }
+}
+
+function appendInlineFormatted(target: HTMLElement, text: string): void {
+  const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      target.appendChild(document.createTextNode(text.slice(lastIdx, match.index)));
+    }
+    const token = match[0];
+    if (token.startsWith('`') && token.endsWith('`')) {
+      const code = document.createElement('code');
+      code.textContent = token.slice(1, -1);
+      target.appendChild(code);
+    } else if (token.startsWith('**') && token.endsWith('**')) {
+      const strong = document.createElement('strong');
+      strong.textContent = token.slice(2, -2);
+      target.appendChild(strong);
+    }
+    lastIdx = tokenRe.lastIndex;
+  }
+  if (lastIdx < text.length) {
+    target.appendChild(document.createTextNode(text.slice(lastIdx)));
+  }
+}
+
+function renderTutorMarkdown(container: HTMLElement, markdown: string): void {
+  container.innerHTML = '';
+  const fenceRe = /```[a-zA-Z0-9_-]*\n([\s\S]*?)```/g;
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+
+  const appendProse = (prose: string) => {
+    const paragraphs = prose.split(/\n{2,}/);
+    for (const para of paragraphs) {
+      const trimmed = para.trim();
+      if (!trimmed) continue;
+      const p = document.createElement('p');
+      const lines = trimmed.split('\n');
+      lines.forEach((line, idx) => {
+        if (idx > 0) p.appendChild(document.createElement('br'));
+        appendInlineFormatted(p, line);
+      });
+      container.appendChild(p);
+    }
+  };
+
+  while ((match = fenceRe.exec(markdown)) !== null) {
+    if (match.index > lastIdx) {
+      appendProse(markdown.slice(lastIdx, match.index));
+    }
+    const pre = document.createElement('pre');
+    pre.className = 'tutor-code-block';
+    const code = document.createElement('code');
+    code.textContent = match[1].replace(/\n$/, '');
+    pre.appendChild(code);
+    container.appendChild(pre);
+    lastIdx = fenceRe.lastIndex;
+  }
+
+  if (lastIdx < markdown.length) {
+    appendProse(markdown.slice(lastIdx));
+  }
+}
+
+function updateTutorButtons(): void {
+  const remainingSec = Math.max(0, Math.ceil((tutorCooldownUntil - Date.now()) / 1000));
+  const blocked = isTutorPending || remainingSec > 0;
+  btnTutorError.disabled = blocked;
+  btnTutorHint.disabled = blocked;
+  btnTutorReview.disabled = blocked;
+  btnTutorAsk.disabled = blocked;
+  btnTutorAsk.textContent = isTutorPending
+    ? 'Thinking...'
+    : remainingSec > 0
+      ? `Wait ${remainingSec}s`
+      : 'Ask';
+}
+
+function startTutorCooldown(): void {
+  tutorCooldownUntil = Date.now() + TUTOR_COOLDOWN_MS;
+  updateTutorButtons();
+  if (tutorCooldownTimer !== null) {
+    window.clearInterval(tutorCooldownTimer);
+  }
+  tutorCooldownTimer = window.setInterval(() => {
+    const remaining = tutorCooldownUntil - Date.now();
+    updateTutorButtons();
+    if (remaining <= 0 && tutorCooldownTimer !== null) {
+      window.clearInterval(tutorCooldownTimer);
+      tutorCooldownTimer = null;
+    }
+  }, 500);
+}
+
+function createTutorMessageBubble(
+  role: 'user' | 'assistant',
+  labelText: string,
+  badgeText?: string
+): { card: HTMLDivElement; body: HTMLDivElement; badge: HTMLSpanElement | null } {
+  const emptyEl = tutorMessagesEl.querySelector('.tutor-empty');
+  if (emptyEl) emptyEl.remove();
+
+  const card = document.createElement('div');
+  card.className = `tutor-msg tutor-msg-${role}`;
+
+  const header = document.createElement('div');
+  header.className = 'tutor-msg-header';
+  const title = document.createElement('span');
+  title.textContent = labelText;
+  header.appendChild(title);
+
+  let badge: HTMLSpanElement | null = null;
+  if (role === 'assistant') {
+    badge = document.createElement('span');
+    badge.className = 'tutor-provider-badge';
+    badge.textContent = badgeText ?? '...';
+    header.appendChild(badge);
+  }
+
+  const body = document.createElement('div');
+  body.className = 'tutor-msg-body';
+
+  card.append(header, body);
+  tutorMessagesEl.appendChild(card);
+  tutorMessagesEl.scrollTop = tutorMessagesEl.scrollHeight;
+  return { card, body, badge };
+}
+
+type TutorMode = 'explain-error' | 'hint' | 'review' | 'ask';
+
+async function askTutor(mode: TutorMode, customQuestion?: string): Promise<void> {
+  if (isTutorPending || Date.now() < tutorCooldownUntil) return;
+
+  const trimmedQuestion = (customQuestion ?? '').trim();
+  if (mode === 'ask' && !trimmedQuestion) {
+    tutorInput.focus();
+    return;
+  }
+
+  switchOutputTab('tutor');
+
+  const userDisplayLabel: Record<TutorMode, string> = {
+    'explain-error': 'Explain the latest error in my code',
+    hint: 'Give me a hint on what to do next',
+    review: 'Review my code',
+    ask: trimmedQuestion,
+  };
+
+  const userBubble = createTutorMessageBubble('user', 'You');
+  const userP = document.createElement('p');
+  userP.textContent = userDisplayLabel[mode];
+  userBubble.body.appendChild(userP);
+
+  const assistantBubble = createTutorMessageBubble('assistant', "Mr Hu's Tutor", 'Thinking');
+  const thinkingP = document.createElement('p');
+  thinkingP.textContent = 'Reading your code...';
+  assistantBubble.body.appendChild(thinkingP);
+
+  isTutorPending = true;
+  if (mode === 'ask') {
+    tutorInput.value = '';
+  }
+  updateTutorButtons();
+
+  const active = getActiveFile();
+  try {
+    const res = await fetch(TUTOR_API_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Client-Id': getTutorClientId(),
+      },
+      body: JSON.stringify({
+        mode,
+        filename: active.name,
+        code: active.content,
+        consoleOutput: recentConsoleText,
+        question: trimmedQuestion,
+        history: tutorHistory.slice(-6),
+      }),
+    });
+
+    const data = (await res.json()) as {
+      ok?: boolean;
+      provider?: string;
+      model?: string;
+      reply?: string;
+      error?: string;
+    };
+
+    if (!res.ok || !data.ok || !data.reply) {
+      assistantBubble.card.classList.add('tutor-msg-error');
+      if (assistantBubble.badge) assistantBubble.badge.textContent = `HTTP ${res.status}`;
+      renderTutorMarkdown(
+        assistantBubble.body,
+        data.error || 'Unable to reach the AI Tutor right now.'
+      );
+    } else {
+      if (assistantBubble.badge) {
+        assistantBubble.badge.textContent =
+          data.provider === 'gemini' ? 'Gemini 3.5 Flash-Lite' : 'Cloudflare AI';
+        if (data.model) {
+          assistantBubble.badge.title = data.model;
+        }
+      }
+      renderTutorMarkdown(assistantBubble.body, data.reply);
+      tutorHistory.push(
+        { role: 'user', content: userDisplayLabel[mode] },
+        { role: 'assistant', content: data.reply }
+      );
+      if (tutorHistory.length > 6) {
+        tutorHistory.splice(0, tutorHistory.length - 6);
+      }
+    }
+  } catch (err) {
+    assistantBubble.card.classList.add('tutor-msg-error');
+    if (assistantBubble.badge) assistantBubble.badge.textContent = 'Offline';
+    renderTutorMarkdown(
+      assistantBubble.body,
+      `Network error contacting AI Tutor: ${err instanceof Error ? err.message : String(err)}`
+    );
+  } finally {
+    isTutorPending = false;
+    tutorMessagesEl.scrollTop = tutorMessagesEl.scrollHeight;
+    startTutorCooldown();
+  }
+}
+
+btnTutorError.addEventListener('click', () => {
+  void askTutor('explain-error');
+});
+
+btnTutorHint.addEventListener('click', () => {
+  void askTutor('hint');
+});
+
+btnTutorReview.addEventListener('click', () => {
+  void askTutor('review');
+});
+
+tutorForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  void askTutor('ask', tutorInput.value);
 });
 
 inputBar.addEventListener('submit', (e) => {

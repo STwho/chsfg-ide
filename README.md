@@ -12,12 +12,13 @@ A static, browser-based Python IDE powered by **Pyodide `v314.0.8`** (Python 3.1
 2. [Workspace & Multi-File Editing](#workspace--multi-file-editing)
 3. [Running Code & Streaming Output](#running-code--streaming-output)
 4. [Step-by-Step Debugging (Teaching Mode)](#step-by-step-debugging-teaching-mode)
-5. [Installing Libraries (Three Tiers)](#installing-libraries-three-tiers)
-6. [Interactive `input()` & Stopping Infinite Loops](#interactive-input--stopping-infinite-loops)
-7. [Matplotlib Plots](#matplotlib-plots)
-8. [Interface, Themes & Layout](#interface-themes--layout)
-9. [Local Development & Deployment](#local-development--deployment)
-10. [Privacy & Troubleshooting](#privacy--troubleshooting)
+5. [Built-In AI Python Tutor](#built-in-ai-python-tutor)
+6. [Installing Libraries (Three Tiers)](#installing-libraries-three-tiers)
+7. [Interactive `input()` & Stopping Infinite Loops](#interactive-input--stopping-infinite-loops)
+8. [Matplotlib Plots](#matplotlib-plots)
+9. [Interface, Themes & Layout](#interface-themes--layout)
+10. [Local Development & Deployment](#local-development--deployment)
+11. [Privacy & Troubleshooting](#privacy--troubleshooting)
 
 ---
 
@@ -105,6 +106,29 @@ Built for classroom walkthroughs and live demonstrations (`COI: Active` mode):
 4. **Inspect Variables & Call Stack:**
    - The **Variables** table displays live `Locals` and `Globals` (`Name`, `Type`, `Value`) and highlights any variable whose value just changed (`*`).
    - The **Call Stack** panel shows active frames (`function() — file:line`) so students can trace function calls and returns in real time.
+
+---
+
+## Built-In AI Python Tutor
+
+The **Tutor** tab in the right pane provides Socratic Python tutoring without handing out full homework solutions:
+
+- **Quick Actions:**
+  - **Explain Error:** Reads your active file and the latest Console traceback to explain what went wrong and guide you toward the fix.
+  - **Give Me a Hint:** Gives a concise, line-referenced next hint using a 3-step progressive hint ladder across follow-up turns.
+  - **Review Code:** Checks your script for logic bugs or edge cases and asks one focused question.
+- **Ask Your Own Question:** Type any Python question in the bottom bar and press **Enter** / **Ask**.
+- **Quota & Key Protection:** Requests go through the [`chsfg-tutor`](tutor-worker/worker.js) Cloudflare Worker (`https://chsfg-tutor.mygdan.workers.dev`), which enforces:
+  - **Origin Lock:** Only requests from `https://stwho.github.io` (and local dev origins) are accepted.
+  - **15-Second Cooldown & Per-Student Rate Limiting:** Prevents accidental spamming without blocking classmates on the same school Wi-Fi IP.
+  - **Hybrid AI Backend:** Uses **Gemini `gemini-3.5-flash-lite`** as primary when `GEMINI_API_KEY` is attached, and automatically falls back to **Cloudflare Workers AI** (`@cf/qwen/qwen2.5-coder-32b-instruct`, with `@cf/google/gemma-4-26b-a4b-it` as safety net) if Gemini hits a rate limit or isn't configured.
+
+### Attaching Your Free-Tier `GEMINI_API_KEY` Privately
+1. Open the **Cloudflare Dashboard** → **Workers & Pages** → **`chsfg-tutor`**.
+2. Go to **Settings > Variables and Secrets** → **+ Add** → choose **Secret**.
+3. Name it `GEMINI_API_KEY`, paste your Google AI Studio key, and click **Deploy / Save**.
+
+Your key is encrypted server-side in Cloudflare and is never exposed in GitHub or browser DevTools.
 
 ---
 

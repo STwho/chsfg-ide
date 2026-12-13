@@ -128,6 +128,15 @@
                 Plots
                 <span id="plots-count-badge" class="pill-count hidden">0</span>
               </button>
+              <button
+                id="tab-tutor"
+                class="output-tab"
+                data-output-tab="tutor"
+                role="tab"
+                aria-selected="false"
+              >
+                Tutor
+              </button>
             </div>
 
             <div class="output-actions">
@@ -136,6 +145,9 @@
               </button>
               <button id="btn-clear-plots" class="btn btn-ghost btn-sm hidden" title="Clear rendered plots">
                 Clear Plots
+              </button>
+              <button id="btn-clear-tutor" class="btn btn-ghost btn-sm hidden" title="Clear tutor conversation">
+                Clear Tutor
               </button>
             </div>
           </div>
@@ -216,6 +228,40 @@
               </p>
             </div>
             <div id="plots-gallery" class="plots-gallery"></div>
+          </div>
+
+          <div id="tutor-panel" class="output-panel hidden">
+            <div class="tutor-quick-actions">
+              <button id="btn-tutor-error" type="button" class="btn btn-secondary btn-sm">
+                Explain Error
+              </button>
+              <button id="btn-tutor-hint" type="button" class="btn btn-secondary btn-sm">
+                Give Me a Hint
+              </button>
+              <button id="btn-tutor-review" type="button" class="btn btn-secondary btn-sm">
+                Review Code
+              </button>
+            </div>
+            <div id="tutor-messages" class="tutor-messages" aria-live="polite">
+              <div class="tutor-empty">
+                <p><strong>Mr Hu's AI Python Tutor</strong></p>
+                <p class="plots-empty-hint">
+                  Ask a question below or click <strong>Explain Error</strong>, <strong>Give Me a Hint</strong>, or <strong>Review Code</strong> for Socratic guidance without spoilers.
+                </p>
+              </div>
+            </div>
+            <form id="tutor-form" class="tutor-form" autocomplete="off">
+              <input
+                id="tutor-input"
+                type="text"
+                class="console-input-field"
+                placeholder="Ask Mr Hu's Tutor about your Python code..."
+                maxlength="600"
+              />
+              <button id="btn-tutor-ask" type="submit" class="btn btn-primary btn-sm">
+                Ask
+              </button>
+            </form>
           </div>
         </section>
       </main>
