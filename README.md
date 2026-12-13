@@ -120,7 +120,7 @@ The **Tutor** tab in the right pane provides Socratic Python tutoring without ha
 - **Ask Your Own Question:** Type any Python question in the bottom bar and press **Enter** / **Ask**.
 - **Quota & Key Protection:** Requests go through the [`chsfg-tutor`](tutor-worker/worker.js) Cloudflare Worker (`https://chsfg-tutor.mygdan.workers.dev`), which enforces:
   - **Origin Lock:** Only requests from `https://stwho.github.io` (and local dev origins) are accepted.
-  - **15-Second Cooldown & Per-Student Rate Limiting:** Prevents accidental spamming without blocking classmates on the same school Wi-Fi IP.
+  - **30-Second Cooldown & Per-Student Rate Limiting:** Prevents accidental spamming without blocking classmates on the same school Wi-Fi IP.
   - **Hybrid AI Backend:** Uses **Gemini `gemini-3.5-flash-lite`** as primary when `GEMINI_API_KEY` is attached, and automatically falls back to **Cloudflare Workers AI** (`@cf/qwen/qwen2.5-coder-32b-instruct`, with `@cf/google/gemma-4-26b-a4b-it` as safety net) if Gemini hits a rate limit or isn't configured.
 
 ### Attaching Your Free-Tier `GEMINI_API_KEY` Privately

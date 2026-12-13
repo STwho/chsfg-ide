@@ -151,7 +151,7 @@ const breakpointsByFile = new Map<string, Set<number>>();
 
 // AI Tutor state
 const TUTOR_API_URL = 'https://chsfg-tutor.mygdan.workers.dev/api/help';
-const TUTOR_COOLDOWN_MS = 15000;
+const TUTOR_COOLDOWN_MS = 30000;
 const TUTOR_CLIENT_ID_KEY = 'pyide_tutor_client_id_v1';
 let recentConsoleText = '';
 let isTutorPending = false;
